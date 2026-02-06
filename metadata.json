@@ -1,0 +1,7 @@
+{
+  "name": "Obby Nusantara 3D",
+  "description": "Game platformer 3D multiplayer (Obby) dengan fitur WebRTC dan integrasi Gemini AI.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
