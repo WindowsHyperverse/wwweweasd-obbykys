@@ -5,11 +5,23 @@ import { PlayerState, NetworkMessage, GamePhase } from '../types';
 import { PLAYER_COLORS } from '../constants';
 
 export const NetworkManager: React.FC = () => {
-  const { 
-    roomId, localId, username, role, isHost,
-    addPlayer, updatePlayer, removePlayer, addChatMessage, 
-    outgoingMessages, clearMessageQueue, setPhase
-  } = useGameStore();
+  // Use specific selectors to avoid re-rendering on 'players' update (which happens every frame)
+  const roomId = useGameStore(state => state.roomId);
+  const localId = useGameStore(state => state.localId);
+  const username = useGameStore(state => state.username);
+  const role = useGameStore(state => state.role);
+  const isHost = useGameStore(state => state.isHost);
+  
+  // Actions are stable
+  const addPlayer = useGameStore(state => state.addPlayer);
+  const updatePlayer = useGameStore(state => state.updatePlayer);
+  const addChatMessage = useGameStore(state => state.addChatMessage);
+  const clearMessageQueue = useGameStore(state => state.clearMessageQueue);
+  const setPhase = useGameStore(state => state.setPhase);
+  const registerKill = useGameStore(state => state.registerKill);
+
+  // We need to access outgoingMessages in the interval, but we can use getState() there.
+  // We don't need to subscribe to it here.
 
   const peerRef = useRef<Peer | null>(null);
   const connectionsRef = useRef<DataConnection[]>([]);
@@ -22,7 +34,9 @@ export const NetworkManager: React.FC = () => {
     position: [0, 5, 0],
     rotation: [0, 0, 0],
     color: PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)],
-    isLocal: true
+    isLocal: true,
+    kills: 0,
+    deaths: 0
   });
 
   // Sync ref with store updates for Username/Role changes
@@ -36,6 +50,9 @@ export const NetworkManager: React.FC = () => {
   useEffect(() => {
     if (!roomId) return;
     
+    // Ensure local player is in the store so updatePlayer works correctly
+    addPlayer(localId, localPlayerRef.current);
+
     // Destroy previous peer if exists
     if (peerRef.current) {
         peerRef.current.destroy();
@@ -49,7 +66,7 @@ export const NetworkManager: React.FC = () => {
         console.log(`Initializing Host with ID: ${hostId}`);
         peer = new Peer(hostId);
         
-        peer.on('error', (err) => {
+        peer.on('error', (err: any) => {
             console.error('PeerJS Error:', err);
             if (err.type === 'unavailable-id') {
                 alert('Room ID tidak tersedia (sedang digunakan). Silakan buat room baru.');
@@ -104,7 +121,7 @@ export const NetworkManager: React.FC = () => {
         // If I am Host, sync existing players to the new client
         if (isHost) {
             const currentPlayers = useGameStore.getState().players;
-            Object.values(currentPlayers).forEach(p => {
+            (Object.values(currentPlayers) as PlayerState[]).forEach(p => {
                 if (p.id !== localId) {
                     conn.send({
                         type: 'JOIN',
@@ -134,23 +151,24 @@ export const NetworkManager: React.FC = () => {
   const handleIncomingMessage = (msg: NetworkMessage, sourceConn: DataConnection) => {
       // 1. Process Message Locally
       if (msg.type === 'UPDATE') {
-        const p = msg.payload;
+        const p = msg.payload as PlayerState;
         if (p.id !== localId) {
           updatePlayer(p.id, p.position, p.rotation, p.isAttacking);
         }
       } 
-      else if (msg.type === 'JOIN') {
-        const p = msg.payload;
+      else if (msg.type === 'JOIN' || msg.type === 'SPAWN') { // SPAWN treated similarly to JOIN
+        const p = msg.payload as PlayerState;
         // Only add if not self
         if (p.id !== localId) {
              const exists = !!useGameStore.getState().players[p.id];
              addPlayer(p.id, p);
              
              if (!exists) {
+                const text = msg.type === 'SPAWN' ? `Dummy spawned: ${p.username}` : `${p.username} bergabung!`;
                 addChatMessage({
                     id: Math.random().toString(),
                     sender: 'System',
-                    text: `${p.username} bergabung!`,
+                    text: text,
                     isSystem: true
                 });
              }
@@ -160,6 +178,10 @@ export const NetworkManager: React.FC = () => {
         addChatMessage(msg.payload);
       }
       else if (msg.type === 'KILL') {
+        // Update Stats First
+        registerKill(msg.senderId, msg.payload.targetId);
+
+        // Then process death event if it's me
         if (msg.payload.targetId === localId) {
            handleDeath(msg.senderId);
         }
@@ -180,10 +202,14 @@ export const NetworkManager: React.FC = () => {
     const event = new CustomEvent('player-death', { detail: { killerId } });
     window.dispatchEvent(event);
     
+    // Get killer name for message
+    const players = useGameStore.getState().players;
+    const killerName = players[killerId] ? players[killerId].username : 'seseorang';
+    
     addChatMessage({
       id: Date.now().toString(),
       sender: 'System',
-      text: `Kamu dibunuh oleh pemain lain!`,
+      text: `Kamu dibunuh oleh ${killerName}!`,
       isSystem: true
     });
   };
@@ -217,7 +243,7 @@ export const NetworkManager: React.FC = () => {
           });
       }
 
-      // Process Outgoing Queue (Chat, Kill events etc initiated by me)
+      // Process Outgoing Queue
       if (state.outgoingMessages.length > 0) {
         state.outgoingMessages.forEach(msg => {
           connectionsRef.current.forEach(conn => {

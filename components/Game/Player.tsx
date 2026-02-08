@@ -13,12 +13,41 @@ export const Player = () => {
   const groupRef = useRef<THREE.Group>(null);
   const { camera, gl } = useThree();
   const [subscribeKeys, getKeys] = useKeyboardControls();
-  const { 
-    localId, updatePlayer, roomId, inventory, selectedSlot, 
-    isShiftLock, virtualInput, speedMultiplier, jumpMultiplier,
-    isFlying, isRunning, setRunning, role, players,
-    setAttacking, isAttacking, queueMessage, addChatMessage
-  } = useGameStore();
+  
+  // Use Selectors to avoid re-rendering on every store update
+  const localId = useGameStore(state => state.localId);
+  const updatePlayer = useGameStore(state => state.updatePlayer);
+  const roomId = useGameStore(state => state.roomId);
+  const inventory = useGameStore(state => state.inventory);
+  const selectedSlot = useGameStore(state => state.selectedSlot);
+  const unequipItem = useGameStore(state => state.unequipItem); // NEW
+  const isShiftLock = useGameStore(state => state.isShiftLock);
+  const virtualInput = useGameStore(state => state.virtualInput);
+  const speedMultiplier = useGameStore(state => state.speedMultiplier);
+  const jumpMultiplier = useGameStore(state => state.jumpMultiplier);
+  const isFlying = useGameStore(state => state.isFlying);
+  const isRunning = useGameStore(state => state.isRunning);
+  const setRunning = useGameStore(state => state.setRunning);
+  // Role is stable
+  const setAttacking = useGameStore(state => state.setAttacking);
+  const setThrowing = useGameStore(state => state.setThrowing); // NEW
+  const setJumping = useGameStore(state => state.setJumping);   // NEW
+  const isAttacking = useGameStore(state => state.isAttacking);
+  const isThrowing = useGameStore(state => state.isThrowing);   // NEW
+  const isJumping = useGameStore(state => state.isJumping);     // NEW
+  const emote = useGameStore(state => state.emote);             // NEW
+  const setEmote = useGameStore(state => state.setEmote);       // NEW
+  
+  const queueMessage = useGameStore(state => state.queueMessage);
+  const addChatMessage = useGameStore(state => state.addChatMessage);
+  const volume = useGameStore(state => state.volume);
+  const useAmmo = useGameStore(state => state.useAmmo);
+  const gameMode = useGameStore(state => state.gameMode);
+  const isMenuOpen = useGameStore(state => state.isMenuOpen);
+  
+  // Use a stable selector for color. The strict equality check of the string return value prevents re-renders.
+  const localPlayerColor = useGameStore(state => state.players[localId]?.color || '#00A2FF');
+  const role = useGameStore(state => state.role);
 
   const cameraState = useRef({
     yaw: 0,
@@ -26,20 +55,35 @@ export const Player = () => {
     zoom: 5,
     isDragging: false
   });
+  
+  // Track previous send to avoid spamming store
+  const lastUpdateRef = useRef({ pos: new THREE.Vector3(), rotY: 0, isJumping: false });
 
   // --- AUDIO SYSTEM ---
   const [audio] = useState(() => ({
     equip: new Audio(AUDIO_URLS.EQUIP),
     slash: new Audio(AUDIO_URLS.SLASH),
     walk: new Audio(AUDIO_URLS.WALK),
-    jump: new Audio(AUDIO_URLS.JUMP)
+    jump: new Audio(AUDIO_URLS.JUMP),
+    ukulele: new Audio(AUDIO_URLS.UKULELE),
+    fishing: new Audio(AUDIO_URLS.FISHING)
   }));
+
+  // Update Volumes
+  useEffect(() => {
+    audio.walk.volume = 0.6 * volume;
+    audio.jump.volume = 0.5 * volume;
+    audio.equip.volume = 0.5 * volume;
+    audio.slash.volume = 0.5 * volume;
+    audio.ukulele.volume = 0.6 * volume;
+    audio.fishing.volume = 0.5 * volume;
+  }, [volume, audio]);
 
   // Setup Audio Settings
   useEffect(() => {
     // Helper to safely configure audio
     const configureAudio = (a: HTMLAudioElement, vol: number, loop: boolean = false) => {
-        a.volume = vol;
+        a.volume = vol * volume; // Initial volume set
         a.loop = loop;
         a.crossOrigin = "anonymous"; // Important for CDNs
         a.load(); // Force load
@@ -47,21 +91,31 @@ export const Player = () => {
 
     configureAudio(audio.walk, 0.6, true);  // Lower volume for footsteps
     configureAudio(audio.jump, 0.5);
-    configureAudio(audio.equip, 0.5);
+    configureAudio(audio.equip.cloneNode() as HTMLAudioElement, 0.5); // Use clones for overlaps
     configureAudio(audio.slash, 0.5);
+    configureAudio(audio.ukulele, 0.6, true); // Loop music
+    configureAudio(audio.fishing, 0.5, false);
 
     return () => {
         audio.walk.pause();
         audio.walk.currentTime = 0;
+        audio.ukulele.pause(); // Stop music on unmount
     };
-  }, [audio]);
+  }, [audio]); // Depend only on audio initialization
 
   // Handle Equip Sound
   useEffect(() => {
-    const item = inventory[selectedSlot];
-    if (item === 'SWORD') {
+    // -1 means no item
+    const item = selectedSlot === -1 ? 'NONE' : inventory[selectedSlot];
+    if (item === 'SWORD' || item === 'GUN' || item === 'FISHING_ROD' || item === 'UKULELE') {
         audio.equip.currentTime = 0;
         audio.equip.play().catch(() => {});
+    }
+    
+    // Stop ukulele if unequipped
+    if (item !== 'UKULELE' && !audio.ukulele.paused) {
+        audio.ukulele.pause();
+        audio.ukulele.currentTime = 0;
     }
   }, [selectedSlot, inventory, audio]);
 
@@ -71,30 +125,135 @@ export const Player = () => {
       if (rigidBodyRef.current) {
         rigidBodyRef.current.setTranslation({ x: 0, y: 5, z: 0 }, true);
         rigidBodyRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        setEmote('none'); // Stop dancing on death
+        
+        // Reset Health/Ammo if in Rivals
+        if (gameMode === 'RIVALS') {
+            useGameStore.getState().heal(100);
+            useGameStore.getState().reloadAmmo();
+        }
       }
     };
     window.addEventListener('player-death', onDeath);
     return () => window.removeEventListener('player-death', onDeath);
-  }, []);
+  }, [gameMode, setEmote]);
+
+  // KEYBOARD INPUT HANDLERS (Throw, Unequip)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+        if (useGameStore.getState().isMenuOpen) return;
+        if (document.activeElement?.tagName === 'INPUT') return;
+
+        // THROW (G)
+        if (e.key.toLowerCase() === 'g') {
+            setThrowing(true);
+            setTimeout(() => setThrowing(false), 300);
+        }
+
+        // UNEQUIP (Backspace)
+        if (e.key === 'Backspace') {
+            unequipItem();
+        }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [setThrowing, unequipItem]);
+
 
   // Attack Logic
   useEffect(() => {
     const handleAttack = () => {
-        const item = inventory[selectedSlot];
+        // Block attack if menu is open
+        if (useGameStore.getState().isMenuOpen) return;
+
+        const item = selectedSlot === -1 ? 'NONE' : inventory[selectedSlot];
+        
+        // Stop Emote on attack
+        if (emote !== 'none') setEmote('none');
+
+        // Allow attack even if NONE (Punch?) - For now, if NONE, we just do nothing or maybe generic punch later
         if (item === 'NONE' || item === 'BUILD') return;
+        
+        // UKULELE Logic: Toggle Music
+        if (item === 'UKULELE') {
+            if (audio.ukulele.paused) {
+                audio.ukulele.play().catch(() => {});
+                addChatMessage({ id: Date.now().toString(), sender: 'System', text: '🎵 Playing Ukulele music...' });
+            } else {
+                audio.ukulele.pause();
+                audio.ukulele.currentTime = 0;
+                addChatMessage({ id: Date.now().toString(), sender: 'System', text: 'Music stopped.' });
+            }
+            // Small strum animation
+            setAttacking(true);
+            setTimeout(() => setAttacking(false), 500);
+            return;
+        }
+
+        // FISHING ROD Logic
+        if (item === 'FISHING_ROD') {
+            audio.fishing.currentTime = 0;
+            audio.fishing.play().catch(() => {});
+            setAttacking(true);
+            setTimeout(() => setAttacking(false), 500);
+            return;
+        }
+
+        // WEAKEST DUMMY SPAWN LOGIC
+        if (item === 'WEAKEST_DUMMY') {
+             // Temporarily unlock pointer to allow prompt
+             document.exitPointerLock();
+             setTimeout(() => {
+                 const name = prompt("Beri nama Dummy kamu:", "Weakest Dummy");
+                 // Re-lock if needed
+                 if (isShiftLock) document.body.requestPointerLock();
+                 
+                 if (name) {
+                     if (!rigidBodyRef.current) return;
+                     const pos = rigidBodyRef.current.translation();
+                     const rotY = groupRef.current ? groupRef.current.rotation.y : 0;
+                     
+                     // Calculate spawn position in front of player
+                     const spawnDist = 3;
+                     const spawnX = pos.x + Math.sin(rotY) * spawnDist;
+                     const spawnZ = pos.z + Math.cos(rotY) * spawnDist;
+                     
+                     useGameStore.getState().spawnDummy(name, [spawnX, pos.y, spawnZ], [0, rotY + Math.PI, 0]); // Face player
+                     addChatMessage({ id: Date.now().toString(), sender: 'System', text: `Spawned dummy: ${name}` });
+                 }
+             }, 10);
+             
+             setAttacking(true);
+             setTimeout(() => setAttacking(false), 300);
+             return;
+        }
+        
+        // Gun Ammo Check
+        if (item === 'GUN') {
+            const hasAmmo = useAmmo();
+            if (!hasAmmo) {
+                // Click empty sound?
+                return;
+            }
+        }
         
         setAttacking(true);
         setTimeout(() => setAttacking(false), 300); // Animation duration
 
         // Play Attack Sound
         if (item === 'SWORD') {
-            audio.slash.currentTime = 0;
-            // Add small pitch variation if possible (not possible with standard Audio element easily, just play)
-            audio.slash.play().catch(() => {});
+            const slashSound = audio.slash.cloneNode() as HTMLAudioElement;
+            slashSound.volume = audio.slash.volume;
+            slashSound.play().catch(() => {});
+        } else if (item === 'GUN') {
+            const shootSound = audio.equip.cloneNode() as HTMLAudioElement;
+            shootSound.volume = audio.equip.volume;
+            shootSound.play().catch(() => {});
         }
 
-        // Combat Logic
+        // Combat Logic (Hit detection)
         if (!rigidBodyRef.current) return;
+        const players = useGameStore.getState().players;
         const myPos = rigidBodyRef.current.translation();
         const myVec = new THREE.Vector3(myPos.x, myPos.y, myPos.z);
 
@@ -127,13 +286,13 @@ export const Player = () => {
             Object.values(players).forEach((p: PlayerState) => {
                 if (p.id === localId) return;
                 const enemyPos = new THREE.Vector3(...p.position);
-                enemyPos.y += 1; 
+                enemyPos.y += 1; // Aim at chest height
                 
                 const dirToEnemy = new THREE.Vector3().subVectors(enemyPos, camera.position).normalize();
                 const angle = camDir.angleTo(dirToEnemy);
                 const dist = camera.position.distanceTo(enemyPos);
 
-                if (angle < 0.05 && dist < 50) {
+                if (angle < 0.05 && dist < 100) {
                      queueMessage({
                         type: 'KILL',
                         senderId: localId,
@@ -146,12 +305,14 @@ export const Player = () => {
     };
 
     const handleMouseDown = (e: MouseEvent) => {
+        if (useGameStore.getState().isMenuOpen) return;
         if (e.button === 0 && !isShiftLock) { 
             handleAttack();
         }
     };
     
     const handleClick = () => {
+        if (useGameStore.getState().isMenuOpen) return;
         if (isShiftLock) handleAttack();
     };
 
@@ -162,7 +323,7 @@ export const Player = () => {
         window.removeEventListener('mousedown', handleMouseDown);
         window.removeEventListener('click', handleClick);
     };
-  }, [inventory, selectedSlot, players, localId, isShiftLock, queueMessage, camera, setAttacking, audio]);
+  }, [inventory, selectedSlot, localId, isShiftLock, queueMessage, camera, setAttacking, audio, useAmmo, emote, setEmote]);
 
 
   // Camera Input Logic
@@ -170,6 +331,9 @@ export const Player = () => {
     const canvas = gl.domElement;
 
     const handleMouseMove = (e: MouseEvent) => {
+      // Block camera movement if menu is open
+      if (useGameStore.getState().isMenuOpen) return;
+
       if (isShiftLock || cameraState.current.isDragging) {
         const sensitivity = 0.002;
         cameraState.current.yaw -= e.movementX * sensitivity;
@@ -179,6 +343,7 @@ export const Player = () => {
     };
 
     const handleMouseDown = (e: MouseEvent) => {
+      if (useGameStore.getState().isMenuOpen) return;
       if (e.button === 2) { 
         cameraState.current.isDragging = true;
       }
@@ -189,6 +354,7 @@ export const Player = () => {
     };
 
     const handleWheel = (e: WheelEvent) => {
+      if (useGameStore.getState().isMenuOpen) return;
       cameraState.current.zoom += e.deltaY * 0.01;
       cameraState.current.zoom = Math.max(2, Math.min(20, cameraState.current.zoom));
     };
@@ -198,6 +364,8 @@ export const Player = () => {
     let lastPinchDistance = 0;
 
     const handleTouchStart = (e: TouchEvent) => {
+        if (useGameStore.getState().isMenuOpen) return;
+
         if (e.touches.length === 2) {
             const dx = e.touches[0].clientX - e.touches[1].clientX;
             const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -214,6 +382,8 @@ export const Player = () => {
     };
 
     const handleTouchMove = (e: TouchEvent) => {
+        if (useGameStore.getState().isMenuOpen) return;
+
         if (e.touches.length === 2) {
             e.preventDefault();
             const dx = e.touches[0].clientX - e.touches[1].clientX;
@@ -301,6 +471,12 @@ export const Player = () => {
   useFrame((state, delta) => {
     if (!rigidBodyRef.current || !groupRef.current) return;
 
+    if (isMenuOpen) {
+        const linvel = rigidBodyRef.current.linvel();
+        rigidBodyRef.current.setLinvel({ x: 0, y: linvel.y, z: 0 }, true);
+        return;
+    }
+
     const keys = getKeys();
     const forward = keys.forward || virtualInput.forward;
     const backward = keys.backward || virtualInput.backward;
@@ -315,12 +491,27 @@ export const Player = () => {
     const translation = rigidBodyRef.current.translation();
     const { yaw, pitch, zoom } = cameraState.current;
 
-    // --- AUDIO: WALK & JUMP ---
-    const isGrounded = Math.abs(velocity.y) < 0.1;
+    // --- GROUND DETECTION & JUMP STATE ---
+    // If vy is significantly positive or negative, we are airborn
+    // Threshold 0.1 is safe
+    const grounded = Math.abs(velocity.y) < 0.1;
+    const newIsJumping = !grounded && !isFlying;
+    
+    if (newIsJumping !== isJumping) {
+        setJumping(newIsJumping);
+    }
+
+    // --- MOVEMENT CHECK ---
     const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
     const isActuallyMoving = horizontalSpeed > 0.5 && !isFlying;
 
-    if (isActuallyMoving && isGrounded) {
+    // Cancel Emote if moving or jumping
+    if ((isActuallyMoving || newIsJumping) && emote !== 'none') {
+        setEmote('none');
+    }
+
+    // --- AUDIO: WALK & JUMP ---
+    if (isActuallyMoving && grounded) {
         if (audio.walk.paused) {
             audio.walk.play().catch(() => {});
         }
@@ -338,7 +529,7 @@ export const Player = () => {
 
     let targetPos = new THREE.Vector3(translation.x, translation.y + 1.5, translation.z);
     
-    if (isShiftLock) {
+    if (isShiftLock || gameMode === 'RIVALS') {
         const cameraRight = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0,1,0), yaw);
         targetPos.add(cameraRight.multiplyScalar(1.5));
     }
@@ -391,6 +582,7 @@ export const Player = () => {
 
             const currentRot = groupRef.current.rotation.y;
             const diff = (targetRot - currentRot + Math.PI) % (Math.PI * 2) - Math.PI;
+            // Smoother rotation for classic walk
             groupRef.current.rotation.y += diff * 0.15;
         }
     }
@@ -414,23 +606,46 @@ export const Player = () => {
 
     rigidBodyRef.current.setLinvel({ x: moveDir.x, y: velocity.y, z: moveDir.z }, true);
 
-    if (jump && isGrounded) {
+    if (jump && grounded) {
        rigidBodyRef.current.setLinvel({ x: rigidBodyRef.current.linvel().x, y: JUMP_FORCE * jumpMultiplier, z: rigidBodyRef.current.linvel().z }, true);
        audio.jump.currentTime = 0;
        audio.jump.play().catch(() => {});
+       setJumping(true);
     }
 
     if (translation.y < RESPAWN_THRESHOLD) {
       rigidBodyRef.current.setTranslation({ x: 0, y: 5, z: 0 }, true);
       rigidBodyRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      
+      if (gameMode === 'RIVALS') {
+           useGameStore.getState().heal(100);
+           useGameStore.getState().reloadAmmo();
+      }
     }
 
+    // --- NETWORK UPDATE THROTTLING ---
     if (roomId) {
-      updatePlayer(localId, [translation.x, translation.y, translation.z], [0, groupRef.current.rotation.y, 0], isAttacking);
+        const dist = lastUpdateRef.current.pos.distanceTo(translation);
+        const rotDiff = Math.abs(lastUpdateRef.current.rotY - groupRef.current.rotation.y);
+        
+        if (dist > 0.05 || rotDiff > 0.05 || isAttacking || isThrowing || isJumping !== lastUpdateRef.current.isJumping) {
+            updatePlayer(
+                localId, 
+                [translation.x, translation.y, translation.z], 
+                [0, groupRef.current.rotation.y, 0], 
+                isAttacking,
+                isJumping,
+                emote,
+                isThrowing
+            );
+            lastUpdateRef.current.pos.copy(translation);
+            lastUpdateRef.current.rotY = groupRef.current.rotation.y;
+            lastUpdateRef.current.isJumping = isJumping;
+        }
     }
   });
 
-  const selectedItem = inventory[selectedSlot];
+  const selectedItem = selectedSlot === -1 ? 'NONE' : inventory[selectedSlot];
   const isMoving = virtualInput.forward || virtualInput.backward || virtualInput.left || virtualInput.right || getKeys().forward || getKeys().backward || getKeys().left || getKeys().right;
 
   return (
@@ -447,11 +662,14 @@ export const Player = () => {
       <CapsuleCollider args={[0.75, 0.5]} />
       <group ref={groupRef}>
           <CharacterModel 
-            color={useGameStore.getState().players[localId]?.color || '#00A2FF'} 
+            color={localPlayerColor} 
             heldItem={selectedItem}
-            isMoving={!!isMoving}
-            isRunning={isRunning || virtualInput.run}
+            isMoving={!!isMoving && !isMenuOpen} 
+            isRunning={(isRunning || virtualInput.run) && !isMenuOpen}
             isAttacking={isAttacking}
+            isJumping={isJumping}
+            isThrowing={isThrowing}
+            emote={emote}
           />
       </group>
     </RigidBody>

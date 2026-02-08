@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { GamePhase } from '../types';
+import { GamePhase, GameMode } from '../types';
 
 export const MainMenu: React.FC = () => {
-  const { setUsername, setRoomId, setPhase, setRole, setIsHost, username } = useGameStore();
+  const { setUsername, setRoomId, setPhase, setRole, setIsHost, username, setGameMode } = useGameStore();
   
   // Login State
   const [authMode, setAuthMode] = useState<'GUEST' | 'LOGIN'>('GUEST');
@@ -14,6 +14,7 @@ export const MainMenu: React.FC = () => {
   const [inputName, setInputName] = useState(username); // For Guest
   const [inputRoom, setInputRoom] = useState('');
   const [menuStep, setMenuStep] = useState<'AUTH' | 'ROOM_SELECT' | 'JOIN_ROOM'>('AUTH');
+  const [selectedMode, setSelectedMode] = useState<GameMode>('OBBY');
 
   const generateRoomCode = () => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -40,7 +41,7 @@ export const MainMenu: React.FC = () => {
 
   const handleGuest = () => {
     setUsername(inputName || 'Tamu');
-    setRole('GUEST'); // Guest gets Sword only
+    setRole('GUEST'); 
     setMenuStep('ROOM_SELECT');
   };
 
@@ -48,6 +49,7 @@ export const MainMenu: React.FC = () => {
     const code = generateRoomCode();
     setIsHost(true);
     setRoomId(code);
+    setGameMode(selectedMode); // Set the selected mode
     setPhase(GamePhase.PLAYING);
   };
 
@@ -55,6 +57,9 @@ export const MainMenu: React.FC = () => {
     if (inputRoom.length !== 5) return alert('Kode room harus 5 karakter!');
     setIsHost(false);
     setRoomId(inputRoom.toUpperCase());
+    // In a real app, we would query the host for the mode. 
+    // For now, we assume OBBY or let user pick, but let's default to OBBY and rely on syncing if implemented.
+    // Ideally, the JOIN packet response should set this.
     setPhase(GamePhase.PLAYING);
   };
 
@@ -141,24 +146,44 @@ export const MainMenu: React.FC = () => {
 
         {/* STEP 2: ROOM SELECTION */}
         {menuStep === 'ROOM_SELECT' && (
-          <div className="grid grid-cols-2 gap-4 animate-fade-in-up">
-            <button
-              onClick={handleCreate}
-              className="bg-green-500 hover:bg-green-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg transform hover:scale-105 transition duration-200 flex flex-col items-center"
-            >
-              <i className="fas fa-plus-circle text-2xl mb-2"></i>
-              Buat Room
-            </button>
-            <button
-              onClick={() => setMenuStep('JOIN_ROOM')}
-              className="bg-roblox-blue hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg transform hover:scale-105 transition duration-200 flex flex-col items-center"
-            >
-              <i className="fas fa-gamepad text-2xl mb-2"></i>
-              Gabung
-            </button>
-            <div className="col-span-2 mt-2">
-               <button onClick={() => setMenuStep('AUTH')} className="text-gray-400 text-sm font-bold hover:text-gray-600">Batal</button>
+          <div className="space-y-4 animate-fade-in-up">
+            
+            {/* PLACE SELECTOR */}
+            <div className="bg-gray-100 p-2 rounded-xl flex gap-2">
+                <button
+                    onClick={() => setSelectedMode('OBBY')}
+                    className={`flex-1 py-3 rounded-lg font-bold text-sm transition flex flex-col items-center gap-1 ${selectedMode === 'OBBY' ? 'bg-white shadow text-green-600' : 'text-gray-400 hover:text-gray-600'}`}
+                >
+                    <i className="fas fa-cube text-xl"></i>
+                    OBBY INFINITE
+                </button>
+                <button
+                    onClick={() => setSelectedMode('RIVALS')}
+                    className={`flex-1 py-3 rounded-lg font-bold text-sm transition flex flex-col items-center gap-1 ${selectedMode === 'RIVALS' ? 'bg-white shadow text-red-600' : 'text-gray-400 hover:text-gray-600'}`}
+                >
+                    <i className="fas fa-crosshairs text-xl"></i>
+                    MARVEL RIVALS
+                </button>
             </div>
+
+            <div className="grid grid-cols-2 gap-4">
+                <button
+                onClick={handleCreate}
+                className="bg-green-500 hover:bg-green-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg transform hover:scale-105 transition duration-200 flex flex-col items-center"
+                >
+                <i className="fas fa-plus-circle text-2xl mb-2"></i>
+                Buat Room
+                </button>
+                <button
+                onClick={() => setMenuStep('JOIN_ROOM')}
+                className="bg-roblox-blue hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg transform hover:scale-105 transition duration-200 flex flex-col items-center"
+                >
+                <i className="fas fa-gamepad text-2xl mb-2"></i>
+                Gabung
+                </button>
+            </div>
+            
+            <button onClick={() => setMenuStep('AUTH')} className="text-gray-400 text-sm font-bold hover:text-gray-600 w-full text-center">Batal</button>
           </div>
         )}
 

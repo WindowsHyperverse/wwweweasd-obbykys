@@ -1,31 +1,46 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Text, Billboard } from '@react-three/drei';
 import * as THREE from 'three';
+import { useGameStore } from '../../store/gameStore';
 import { PlayerState } from '../../types';
 import { CharacterModel } from './CharacterModel';
 
 interface Props {
-  data: PlayerState;
+  id: string;
+  initialData: PlayerState;
 }
 
-export const RemotePlayer: React.FC<Props> = ({ data }) => {
+export const RemotePlayer: React.FC<Props> = ({ id, initialData }) => {
   const groupRef = useRef<THREE.Group>(null);
-  const prevPos = useRef(new THREE.Vector3(...data.position));
+  
+  // We keep track of the last known position to smooth locally
+  const prevPos = useRef(new THREE.Vector3(...initialData.position));
   const [isMoving, setIsMoving] = useState(false);
   
   useFrame((state, delta) => {
-    if (groupRef.current) {
-      const targetPos = new THREE.Vector3(...data.position);
+    // Get latest data directly from store to avoid prop drilling updates
+    const playerData = useGameStore.getState().players[id];
+    
+    if (groupRef.current && playerData) {
+      const targetPos = new THREE.Vector3(...playerData.position);
       
       const dist = targetPos.distanceTo(prevPos.current);
-      const speed = dist / delta;
-      setIsMoving(speed > 0.1);
+      const safeDelta = delta || 0.016; // Prevent divide by zero
+      const speed = dist / safeDelta;
+      
+      // OPTIMIZATION: Hysteresis to prevent rapid toggling loop
+      // Start moving at 0.1, stop moving at 0.05
+      if (isMoving && speed < 0.05) {
+          setIsMoving(false);
+      } else if (!isMoving && speed > 0.1) {
+          setIsMoving(true);
+      }
       
       groupRef.current.position.lerp(targetPos, 0.2);
       
       const currentRotY = groupRef.current.rotation.y;
-      const targetRotY = data.rotation[1];
+      const targetRotY = playerData.rotation[1];
       
       let diff = (targetRotY - currentRotY + Math.PI) % (Math.PI * 2) - Math.PI;
       groupRef.current.rotation.y += diff * 0.2;
@@ -35,13 +50,13 @@ export const RemotePlayer: React.FC<Props> = ({ data }) => {
   });
 
   return (
-    <group ref={groupRef} position={data.position}>
+    <group ref={groupRef} position={initialData.position}>
       <CharacterModel 
-        color={data.color} 
-        heldItem={data.heldItem} 
+        color={initialData.color} 
+        heldItem={useGameStore.getState().players[id]?.heldItem || 'NONE'} 
         isMoving={isMoving}
         isRunning={isMoving}
-        isAttacking={data.isAttacking}
+        isAttacking={useGameStore.getState().players[id]?.isAttacking}
       />
 
       {/* Username Tag Billboard */}
@@ -52,9 +67,8 @@ export const RemotePlayer: React.FC<Props> = ({ data }) => {
          lockY={false}
          lockZ={false}
       >
-        {/* Background pill for text readability */}
         <mesh position={[0, 0, -0.01]}>
-            <planeGeometry args={[data.username.length * 0.2 + 0.5, 0.6]} />
+            <planeGeometry args={[initialData.username.length * 0.2 + 0.5, 0.6]} />
             <meshBasicMaterial color="black" transparent opacity={0.4} />
         </mesh>
         
@@ -67,7 +81,7 @@ export const RemotePlayer: React.FC<Props> = ({ data }) => {
             outlineColor="black"
             fontWeight="bold"
         >
-            {data.username} {data.role === 'ADMIN' ? '🛡️' : data.role === 'OWNER' ? '👑' : ''}
+            {initialData.username} {initialData.role === 'ADMIN' ? '🛡️' : initialData.role === 'OWNER' ? '👑' : ''}
         </Text>
       </Billboard>
     </group>
